@@ -1,0 +1,130 @@
+{
+  "uniqueName": "q5_momentum_classifier",
+  "skillDescription": "Use this skill when you want to classify the current market regime for a BSC token and receive a fully specified trade decision. It scores five microstructure questions deterministically (Q1: momentum alignment, Q2: volume confirmation, Q3: execution quality, Q4: funding rate, Q5: liquidity) and returns a regime label (TRENDING_LONG, TRENDING_SHORT, RANGING, NOISE), a confidence score, and — when all three entry conditions pass (direction not FLAT, price not extended in 24h range, 1h momentum aligned) — a complete trade spec with structure-anchored SL, TP1 at 2R, TP2 at 3R, and a position size scaled by confidence. No LLM required. All signals are numeric, all rules are explicit, all outputs are reproducible. Direction is derived deterministically from 5m momentum sign — not from narrative or LLM inference. Minimum R:R of 2.0 is enforced before any trade spec is returned. Use this as a first-pass momentum screen before deeper execution planning.",
+  "resultType": "trade_decision",
+  "domain": "research",
+  "author": "Cougar13",
+  "version": "1.0.0",
+  "track": "BNB Hack: AI Trading Agent Edition 2026 — Track 2 CMC Strategy Skill",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "symbol": {
+        "type": "string",
+        "description": "Token symbol, e.g. ADA, LINK, INJ."
+      },
+      "current_price": {
+        "type": "number",
+        "description": "Current token price in USDT."
+      },
+      "price_24h_high": {
+        "type": "number",
+        "description": "24-hour high price in USDT — used to anchor SL/TP for SHORT entries."
+      },
+      "price_24h_low": {
+        "type": "number",
+        "description": "24-hour low price in USDT — used to anchor SL/TP for LONG entries."
+      },
+      "price_5m_change_pct": {
+        "type": "number",
+        "description": "5-minute price change as a decimal fraction (e.g. 0.003 = +0.3%). Drives Q1 momentum score and sets direction_bias."
+      },
+      "price_1h_change_pct": {
+        "type": "number",
+        "description": "1-hour price change as a decimal fraction. Used for Q1 timeframe alignment and C3 confirmation check."
+      },
+      "volume_1h_vs_avg": {
+        "type": "number",
+        "description": "Current 1h volume divided by 20-period average (1.5 = 50% above avg). Drives Q2 volume score."
+      },
+      "spread": {
+        "type": "number",
+        "description": "Bid-ask spread as a decimal fraction (e.g. 0.0004 = 0.04%). Drives Q3 execution score."
+      },
+      "funding_rate": {
+        "type": "number",
+        "description": "Perpetual funding rate as a decimal (e.g. 0.0003 = 0.03%). Drives Q4 funding score."
+      },
+      "liquidity_score": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Liquidity proxy 0-1 (e.g. derived from CMC quote volume). Drives Q5 liquidity score."
+      },
+      "risk_flags": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Active risk flags, e.g. ['HIGH_VOL', 'SPREAD_WIDE']. SPREAD_WIDE zeroes Q3.",
+        "default": []
+      }
+    },
+    "required": [
+      "symbol",
+      "current_price",
+      "price_24h_high",
+      "price_24h_low",
+      "price_5m_change_pct",
+      "price_1h_change_pct",
+      "volume_1h_vs_avg",
+      "spread",
+      "funding_rate",
+      "liquidity_score"
+    ]
+  },
+  "outputSchema": {
+    "regime": "TRENDING_LONG | TRENDING_SHORT | RANGING | NOISE",
+    "score": "float 0-10 — aggregate Q1-Q5 momentum score",
+    "confidence": "float 0-1 — score / 10",
+    "direction_bias": "LONG | SHORT | FLAT — deterministic from 5m momentum sign",
+    "passed": "boolean — true if score >= 6.5",
+    "breakdown": "object — Q1 through Q5 individual scores",
+    "reasoning": "string — one-line regime + trade summary",
+    "entry_condition": "string | null — human-readable trigger, null if no trade",
+    "sl_price": "float | null — structure-anchored stop loss",
+    "tp1_price": "float | null — 2R take profit, close 50%",
+    "tp2_price": "float | null — 3R take profit, close remaining 50%",
+    "rr_ratio": "float | null — risk:reward ratio, always >= 2.0 when present",
+    "position_size_pct": "float | null — recommended size as fraction of portfolio, max 0.02"
+  },
+  "strategy": {
+    "scoring_gate": 6.5,
+    "confidence_gate": 0.65,
+    "min_rr": 2.0,
+    "max_trade_size_pct": 0.02,
+    "position_size_formula": "min(0.02 * confidence, 0.02) — scales with conviction",
+    "sl_buffer": 0.005,
+    "range_extension_limit": 0.80,
+    "questions": {
+      "Q1_momentum": "5m + 1h aligned: both same direction = 3pts, 5m only = 1pt, none = 0. Sets direction_bias.",
+      "Q2_volume": "volume_1h_vs_avg >= 1.5x = 2pts, >= 1.2x = 1pt, below = 0",
+      "Q3_execution": "spread < 0.1% and no SPREAD_WIDE flag = 2pts, spread < 0.1% = 1pt, SPREAD_WIDE = 0",
+      "Q4_funding": "abs(funding_rate) < 0.05% = 2pts, < 0.1% = 1pt, >= 0.1% = 0",
+      "Q5_liquidity": "liquidity_score >= 0.6 = 1pt, else 0"
+    },
+    "entry_rules": {
+      "C1_context": "direction_bias must be LONG or SHORT — not FLAT",
+      "C2_catalyst": "price not extended: LONG below 80% of 24h range, SHORT above 20%",
+      "C3_confirmation": "1h momentum must align with direction"
+    },
+    "exit_rules": {
+      "sl": "day_low * 0.995 (LONG) or day_high * 1.005 (SHORT) — 100% of position",
+      "tp1": "entry +/- 2R — close 50%",
+      "tp2": "entry +/- 3R — close remaining 50%",
+      "time_exit": "7200 seconds (2h) — close 100% remaining, no exception"
+    },
+    "cold_start": "multiply confidence by 0.85 for first 5 signals (< 5 historical records)"
+  },
+  "implementation": "regime-classifier/implementation.py",
+  "backtest": {
+    "period": "14 days, 5-minute resolution",
+    "tokens": ["ADA", "LINK", "INJ", "DOGE", "FLOKI", "PENDLE"],
+    "data_source": "Binance public API — no key required",
+    "total_trades": 518,
+    "win_rate": "44.6%",
+    "avg_win": "+0.95%",
+    "avg_loss": "-0.98%",
+    "breakeven_win_rate": "34% at 2.0 R:R",
+    "note": "14-day window is a ranging market. TIME exit dominates (92%) — price rarely trends 2h without macro filter. Live agent adds CMC MacroFilter LLM veto which reduces signal frequency in range_chop regimes."
+  }
+}
